@@ -1,11 +1,13 @@
+#define _POSIX_C_SOURCE 200112L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
 #include <signal.h>
-#include <arpa/inet.h>
+#include <netdb.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 
 /* TCP is a byte stream. Our protocol uses one newline-terminated line.
    One-byte reads keep this helper easy to inspect, not optimized. */
@@ -52,32 +54,63 @@ static int write_all(int fd, const char *buf, size_t length)
 int main(int argc, char **argv)
 {
     int fd = -1, status = EXIT_FAILURE;
-    struct sockaddr_in addr = {0};
     char buf[1024], *end;
     ssize_t n;
+
     if (argc != 3) {
-        fprintf(stderr, "usage: %s IPv4 PORT\n", argv[0]); return EXIT_FAILURE;
+        fprintf(stderr, "usage: %s HOST PORT\n", argv[0]);
+        return EXIT_FAILURE;
     }
+
     errno = 0;
     long port = strtol(argv[2], &end, 10);
     if (errno || *end || end == argv[2] || port < 1 || port > 65535) {
-        fprintf(stderr, "invalid port\n"); return EXIT_FAILURE;
+        fprintf(stderr, "invalid port\n");
+        return EXIT_FAILURE;
     }
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((unsigned short)port);
-    if (inet_pton(AF_INET, argv[1], &addr.sin_addr) != 1) {
-        fprintf(stderr, "invalid IPv4 address\n"); return EXIT_FAILURE;
-    }
+
+    char port_str[6];
+    snprintf(port_str, sizeof(port_str), "%ld", port);
+
     signal(SIGPIPE, SIG_IGN);
-    /* STEP 1: socket */
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { perror("socket"); goto done; }
-    /* STEP 2: connect to the SERVER address and port */
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("connect"); goto done;
+
+    struct addrinfo hints = {0};
+    struct addrinfo *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    int gai_err = getaddrinfo(argv[1], port_str, &hints, &res);
+    if (gai_err != 0) {
+        fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(gai_err));
+        return EXIT_FAILURE;
     }
+
+    for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+        /* STEP 1: socket */
+        fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (fd < 0) {
+            continue;
+        }
+
+        /* STEP 2: connect to the SERVER address and port */
+        if (connect(fd, rp->ai_addr, rp->ai_addrlen) == 0) {
+            break;
+        }
+
+        close(fd);
+        fd = -1;
+    }
+
+    freeaddrinfo(res);
+
+    if (fd < 0) {
+        perror("connect");
+        goto done;
+    }
+
     puts("connected; type a short line, Enter to send, Ctrl+D to quit");
     status = EXIT_SUCCESS;
+
     for (;;) {
         printf("client > "); fflush(stdout);
         if (!fgets(buf, sizeof(buf), stdin)) break;
@@ -94,6 +127,7 @@ int main(int argc, char **argv)
         if (n == 0) { puts("server closed connection"); break; }
         printf("server -> %s", buf);
     }
+
 done:
     /* STEP 4: close */
     if (fd >= 0) close(fd);
