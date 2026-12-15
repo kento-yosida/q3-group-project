@@ -1,4 +1,4 @@
-﻿# 簡易計算サービス (TCP Calc Service)
+# 簡易計算サービス (TCP Calc Service)
 
 ## 1. 概要
 
